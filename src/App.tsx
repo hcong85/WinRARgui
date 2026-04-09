@@ -696,6 +696,7 @@ function App() {
           archivePath: archive.archivePath,
           fromPath,
           toPath,
+          isDirectory: selectedRow?.path === fromPath ? selectedRow.rowType === "Directory" : false,
           password: nextPassword,
           overrides: backendOverrides(settings),
         }),
@@ -720,11 +721,11 @@ function App() {
   }
 
   async function renameSelectedEntry() {
-    if (selectedEntries.length !== 1) {
+    if (!selectedRow) {
       return;
     }
 
-    startInlineRename(selectedEntries[0]);
+    startInlineRename(selectedRow.path);
   }
 
   function rememberRecentArchive(archivePath: string) {
@@ -764,6 +765,11 @@ function App() {
   const explorerRows = archive ? sortExplorerRows(buildExplorerRows(archive.entries, currentPath), sortState) : [];
   const breadcrumbSegments = currentPath ? splitArchivePath(currentPath) : [];
   const folderTree = archive ? buildFolderTree(archive.entries) : [];
+  const selectedRow = explorerRows.find((row) => {
+    const rowEntries = Array.from(new Set(row.entryNames));
+    return rowEntries.length === selectedEntries.length
+      && rowEntries.every((entry) => selectedEntries.includes(entry));
+  }) ?? null;
   const selectedVisibleEntries = explorerRows.flatMap((row) => row.entryNames).filter((entry, index, all) => all.indexOf(entry) === index && selectedEntries.includes(entry));
   const selectedVisibleSize = explorerRows
     .filter((row) => row.entryNames.some((entry) => selectedEntries.includes(entry)))
@@ -848,11 +854,7 @@ function App() {
 
   async function renameRow(row: ExplorerRow) {
     setContextMenu(null);
-    if (row.entryNames.length !== 1) {
-      return;
-    }
-
-    startInlineRename(row.entryNames[0]);
+    startInlineRename(row.path);
   }
 
   async function deleteRow(row: ExplorerRow) {
@@ -928,7 +930,7 @@ function App() {
             {contextMenu.row.rowType === "Directory" || isNestedArchiveFile(contextMenu.row.path) ? "Open" : "Open"}
           </button>
           <button onClick={() => void extractRow(contextMenu.row)}>Extract</button>
-          <button onClick={() => void renameRow(contextMenu.row)} disabled={contextMenu.row.entryNames.length !== 1}>
+          <button onClick={() => void renameRow(contextMenu.row)}>
             Rename
           </button>
           <button onClick={() => void deleteRow(contextMenu.row)}>Delete</button>
@@ -980,7 +982,7 @@ function App() {
             </button>
           </div>
           <div className="toolbar-group">
-            <button className="tool-button" onClick={() => void renameSelectedEntry()} disabled={busy || selectedEntries.length !== 1}>
+            <button className="tool-button" onClick={() => void renameSelectedEntry()} disabled={busy || !selectedRow}>
               <span className="tool-icon">[RN]</span>
               <span className="tool-label">Rename</span>
             </button>
@@ -1075,7 +1077,7 @@ function App() {
                     {explorerRows.length ? (
                       explorerRows.map((row) => {
                         const selected = row.entryNames.every((entry) => selectedEntries.includes(entry));
-                        const isRenaming = renamingPath === row.path && row.entryNames.length === 1;
+                        const isRenaming = renamingPath === row.path;
 
                         return (
                           <tr
@@ -1107,14 +1109,14 @@ function App() {
                                     onChange={(event) => setRenameInput(event.currentTarget.value)}
                                     onKeyDown={(event) => {
                                       if (event.key === "Enter") {
-                                        void renameEntry(row.entryNames[0]);
+                                        void renameEntry(row.path);
                                       }
                                       if (event.key === "Escape") {
                                         stopInlineRename();
                                       }
                                     }}
                                     onBlur={() => {
-                                      void renameEntry(row.entryNames[0]);
+                                      void renameEntry(row.path);
                                     }}
                                   />
                                 </div>

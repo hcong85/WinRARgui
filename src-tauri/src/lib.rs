@@ -658,11 +658,28 @@ fn rename_archive_entry(
     archive_path: String,
     from_path: String,
     to_path: String,
+    is_directory: Option<bool>,
     password: Option<String>,
     overrides: Option<BackendOverrides>,
 ) -> Result<ArchiveEditResult, String> {
     if from_path.trim().is_empty() || to_path.trim().is_empty() {
         return Err("Both source and destination names are required".to_string());
+    }
+
+    if is_directory.unwrap_or(false) {
+        let backend_path = run_archive_rebuild_rename(
+            &archive_path,
+            &from_path,
+            &to_path,
+            password.as_deref(),
+            overrides.as_ref(),
+        )?;
+
+        return Ok(ArchiveEditResult {
+            archive_path,
+            affected_entries: 1,
+            backend_path,
+        });
     }
 
     match detect_archive_kind(&archive_path)? {
@@ -1612,6 +1629,165 @@ fn run_bsdtar_rename(
 
     let top_level_entries = collect_top_level_entries(&staging_root)?;
     run_bsdtar_create(bsdtar_path, &staging_root, archive_path, &top_level_entries)
+}
+
+fn run_archive_rebuild_rename(
+    archive_path: &str,
+    from_path: &str,
+    to_path: &str,
+    password: Option<&str>,
+    overrides: Option<&BackendOverrides>,
+) -> Result<String, String> {
+    let archive_kind = detect_archive_kind(archive_path)?;
+    let staging_root = build_temp_directory()?;
+    fs::create_dir_all(&staging_root)
+        .map_err(|error| format!("Failed to create temp directory: {}", error))?;
+
+    let staging_root_string = staging_root
+        .to_str()
+        .ok_or_else(|| "Temp directory path is not valid UTF-8".to_string())?
+        .to_string();
+
+    match archive_kind {
+        ArchiveKind::Rar => {
+            let unrar_path = require_binary(
+                overrides.and_then(|value| value.unrar_path.as_deref()),
+                DEFAULT_UNRAR_COMMANDS,
+                "unrar",
+            )?;
+            run_unrar(&unrar_path, "x", archive_path, password, &[], Some(&staging_root_string))?;
+        }
+        ArchiveKind::SevenZip => {
+            let seven_zip_path = require_command(DEFAULT_7Z_COMMANDS, "7zz")?;
+            run_7z_extract(&seven_zip_path, archive_path, &staging_root_string, password, &[])?;
+        }
+        _ => {
+            let bsdtar_path = require_binary(None, DEFAULT_BSDTAR_COMMANDS, "bsdtar")?;
+            run_bsdtar_extract(&bsdtar_path, archive_path, &staging_root_string, &[])?;
+        }
+    };
+
+    let source_path = staging_root.join(from_path);
+    let destination_path = staging_root.join(to_path);
+    if !source_path.exists() {
+        return Err(format!("Archive entry {} was not found", from_path));
+    }
+
+    if let Some(parent) = destination_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Failed to create {}: {}", parent.display(), error))?;
+    }
+
+    fs::rename(&source_path, &destination_path).map_err(|error| {
+        format!(
+            "Failed to rename {} to {}: {}",
+            source_path.display(),
+            destination_path.display(),
+            error
+        )
+    })?;
+
+    let top_level_entries = collect_top_level_entries(&staging_root)?;
+    let rebuilt_archive_path = staging_root.join(
+        Path::new(archive_path)
+            .file_name()
+            .ok_or_else(|| format!("Could not determine archive filename for {}", archive_path))?,
+    );
+    let rebuilt_archive_string = rebuilt_archive_path.to_string_lossy().to_string();
+
+    if top_level_entries.is_empty() {
+        return match archive_kind {
+            ArchiveKind::Rar => {
+                let rar_path = require_binary(
+                    overrides.and_then(|value| value.rar_path.as_deref()),
+                    DEFAULT_RAR_COMMANDS,
+                    "rar",
+                )?;
+                run_rar_create_empty(&rar_path, &rebuilt_archive_string)?;
+                fs::copy(&rebuilt_archive_path, archive_path).map_err(|error| {
+                    format!(
+                        "Failed to replace archive {} from {}: {}",
+                        archive_path,
+                        rebuilt_archive_path.display(),
+                        error
+                    )
+                })?;
+                Ok(rar_path)
+            }
+            ArchiveKind::SevenZip => {
+                let seven_zip_path = require_command(DEFAULT_7Z_COMMANDS, "7zz")?;
+                run_7z_create_empty(&seven_zip_path, &rebuilt_archive_string)?;
+                fs::copy(&rebuilt_archive_path, archive_path).map_err(|error| {
+                    format!(
+                        "Failed to replace archive {} from {}: {}",
+                        archive_path,
+                        rebuilt_archive_path.display(),
+                        error
+                    )
+                })?;
+                Ok(seven_zip_path)
+            }
+            _ => {
+                let bsdtar_path = require_binary(None, DEFAULT_BSDTAR_COMMANDS, "bsdtar")?;
+                run_bsdtar_create_empty(&bsdtar_path, &rebuilt_archive_string)?;
+                fs::copy(&rebuilt_archive_path, archive_path).map_err(|error| {
+                    format!(
+                        "Failed to replace archive {} from {}: {}",
+                        archive_path,
+                        rebuilt_archive_path.display(),
+                        error
+                    )
+                })?;
+                Ok(bsdtar_path)
+            }
+        };
+    }
+
+    match archive_kind {
+        ArchiveKind::Rar => {
+            let rar_path = require_binary(
+                overrides.and_then(|value| value.rar_path.as_deref()),
+                DEFAULT_RAR_COMMANDS,
+                "rar",
+            )?;
+            run_rar_create(&rar_path, &staging_root, &rebuilt_archive_string, &top_level_entries)?;
+            fs::copy(&rebuilt_archive_path, archive_path).map_err(|error| {
+                format!(
+                    "Failed to replace archive {} from {}: {}",
+                    archive_path,
+                    rebuilt_archive_path.display(),
+                    error
+                )
+            })?;
+            Ok(rar_path)
+        }
+        ArchiveKind::SevenZip => {
+            let seven_zip_path = require_command(DEFAULT_7Z_COMMANDS, "7zz")?;
+            run_7z_create(&seven_zip_path, &staging_root, &rebuilt_archive_string, &top_level_entries)?;
+            fs::copy(&rebuilt_archive_path, archive_path).map_err(|error| {
+                format!(
+                    "Failed to replace archive {} from {}: {}",
+                    archive_path,
+                    rebuilt_archive_path.display(),
+                    error
+                )
+            })?;
+            Ok(seven_zip_path)
+        }
+        _ => {
+            let bsdtar_path = require_binary(None, DEFAULT_BSDTAR_COMMANDS, "bsdtar")?;
+            run_bsdtar_create(&bsdtar_path, &staging_root, &rebuilt_archive_string, &top_level_entries)?;
+            fs::copy(&rebuilt_archive_path, archive_path).map_err(|error| {
+                format!(
+                    "Failed to replace archive {} from {}: {}",
+                    archive_path,
+                    rebuilt_archive_path.display(),
+                    error
+                )
+            })?;
+            Ok(bsdtar_path)
+        }
+    }
 }
 
 fn run_7z_test(
